@@ -20,6 +20,7 @@ import '../../core/theme/app_colors.dart';
 import '../../shared/widgets/app_interactive.dart';
 import '../../shared/widgets/khan_picker.dart';
 import '../../shared/widgets/liquid_glass.dart';
+import '../../core/services/road_router.dart';
 import 'route_guidance.dart';
 import 'widgets/facility_sheet.dart';
 import 'widgets/map_markers.dart';
@@ -255,11 +256,8 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
     }
   }
 
-
   double _navBlock(BuildContext context) =>
       MediaQuery.paddingOf(context).bottom;
-
- 
 
   void _onMapReady() {
     _mapReady = true;
@@ -330,7 +328,7 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
     final sel = _selectedFor(loc, category, ref.read(selectedFacilityProvider));
     if (sel == null) return;
 
-    final route = routeFor(loc.latLng, sel.facility);
+    final route = _routeLine(loc, sel.facility);
     final size = _map.camera.nonRotatedSize;
 
     final extent = keepSheet
@@ -370,11 +368,26 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
     String? id,
   ) {
     final ranked = rankFacilities(loc.latLng, type: category);
+    RankedFacility? pick;
     for (final r in ranked) {
-      if (r.facility.id == id) return r;
+      if (r.facility.id == id) pick = r;
     }
-    return ranked.firstOrNull; // nearest by default
+    pick ??= ranked.firstOrNull; // nearest by default
+    if (pick == null) return null;
+    // Real road distance / time replace the estimate once routing returns.
+    final road = _road(loc, pick.facility);
+    return road == null
+        ? pick
+        : RankedFacility(pick.facility, road.km, road.minutes);
   }
+
+  /// The resolved road route to [f], or null while loading / unavailable.
+  RoadRoute? _road(UserLocation loc, Facility f) =>
+      ref.read(roadRouteProvider(routeKey(loc.latLng, f.location))).value;
+
+  /// Road-following line when routing succeeded, else the sample route.
+  List<LatLng> _routeLine(UserLocation loc, Facility f) =>
+      _road(loc, f)?.points ?? routeFor(loc.latLng, f);
 
   void _select(Facility f) {
     _search.clear();
@@ -403,8 +416,7 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
   void _call(Facility f) =>
       context.push(AppRoutes.calling(f.name(ref.read(langProvider)), f.phone));
 
-  void _chat(Facility f) =>
-      context.push(AppRoutes.chat, extra: f);
+  void _chat(Facility f) => context.push(AppRoutes.chat, extra: f);
 
   // ── Build ─────────────────────────────────────────────────────────────
 
@@ -446,13 +458,34 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
     final query = _search.text;
 
     final shown = category ?? _lastCategory; // content while animating out
-    final typeRanked = shown == null
+    final estimated = shown == null
         ? const <RankedFacility>[]
         : rankFacilities(loc.latLng, type: shown);
     final sel = category == null
         ? null
         : _selectedFor(loc, category, selectedId);
-    final route = sel == null ? null : routeFor(loc.latLng, sel.facility);
+    if (sel != null) {
+      // Rebuild + re-frame the camera when the road route arrives.
+      final key = routeKey(loc.latLng, sel.facility.location);
+      // Only a successful route changes anything on screen.
+      ref.watch(roadRouteProvider(key).select((a) => a.value));
+      ref.listen<AsyncValue<RoadRoute?>>(roadRouteProvider(key), (prev, next) {
+        if (!mounted || next.value == null) return;
+        _scheduleSync();
+        // The row's text changed; keep it clear of the nav bar.
+        SchedulerBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _ensureSelectedClear();
+        });
+      });
+    }
+    final route = sel == null ? null : _routeLine(loc, sel.facility);
+    // The routed row shows the same road distance / time as the pill.
+    final typeRanked = sel == null
+        ? estimated
+        : [
+            for (final r in estimated)
+              r.facility.id == sel.facility.id ? sel : r,
+          ];
     _currentSelectedId = sel?.facility.id;
 
     final pins = category == null
@@ -482,9 +515,7 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
         return Stack(
           children: [
             // Soft realistic map canvas background while tiles load
-            const Positioned.fill(
-              child: ColoredBox(color: Color(0xFFF2F4F7)),
-            ),
+            const Positioned.fill(child: ColoredBox(color: Color(0xFFF2F4F7))),
 
             // 1 ── Map
             FlutterMap(
@@ -530,6 +561,8 @@ class _NearbyMapScreenState extends ConsumerState<NearbyMapScreen>
                   urlTemplate:
                       'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
                   subdomains: const ['a', 'b', 'c'],
+                  // Used when OSM France fails (it is volunteer-run and drops requests).
+                  fallbackUrl: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.songkrous.songkrous',
                   maxZoom: 19,
                   panBuffer: 1,

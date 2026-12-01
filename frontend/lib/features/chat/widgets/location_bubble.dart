@@ -69,9 +69,11 @@ class LocationBubble extends ConsumerWidget {
                       ),
                       children: [
                         TileLayer(
-                          urlTemplate:
-                              'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
+                          urlTemplate: 'https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png',
                           subdomains: const ['a', 'b', 'c'],
+                          // Used when OSM France fails (it is volunteer-run and drops requests).
+                          fallbackUrl:
+                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                           userAgentPackageName: 'com.songkrous.songkrous',
                           maxZoom: 19,
                           panBuffer: 1,

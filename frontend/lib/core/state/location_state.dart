@@ -125,6 +125,23 @@ class LocationNotifier extends Notifier<UserLocation> {
     }
   }
 
+  /// At app start for a returning user: turn GPS on only if the permission is
+  /// already granted. Never shows a permission prompt.
+  Future<void> restoreIfGranted() async {
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      final perm = await Geolocator.checkPermission();
+      final granted =
+          perm == LocationPermission.whileInUse ||
+          perm == LocationPermission.always;
+      if (!granted || !ref.mounted) return;
+      state = state.copyWith(gpsActive: true);
+      unawaited(_refreshPosition());
+    } catch (_) {
+      // Stay on the fallback location.
+    }
+  }
+
   /// Settings switch. ON asks for permission (and may fail → stays off); OFF
   /// drops to manual Khan selection immediately. Home and Map watch
   /// [locationProvider], so they update live. Returns the resulting state.

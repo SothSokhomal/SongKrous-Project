@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../utils/phone_format.dart';
+import 'profile_store.dart';
 
 /// How the verification code is (pretend-)delivered.
 enum OtpChannel { sms, whatsapp }
@@ -25,15 +26,15 @@ class PresetAvatar extends ProfileAvatar {
   int get hashCode => index;
 }
 
-/// A picked/cropped photo, kept in memory for this prototype session (nothing
-/// is uploaded or written outside the app).
+/// A picked/cropped photo. Saved to the app's private storage so it survives a
+/// restart; nothing is uploaded.
 class PhotoAvatar extends ProfileAvatar {
   const PhotoAvatar(this.bytes);
   final Uint8List bytes;
 }
 
-/// Who the user is for this prototype session. No backend: "logged in" just
-/// means the demo OTP was accepted; everyone else is a guest.
+/// Who the user is. No backend yet: "logged in" just means the demo OTP was
+/// accepted (and is remembered across restarts); everyone else is a guest.
 @immutable
 class AuthProfile {
   const AuthProfile({
@@ -72,28 +73,40 @@ class AuthProfileNotifier extends Notifier<AuthProfile> {
   @override
   AuthProfile build() => const AuthProfile();
 
+  /// Loads the saved profile at start-up. Does not write it back.
+  void restore(AuthProfile profile) => state = profile;
+
+  /// Updates the in-memory profile and saves it. Storage never throws.
+  void _commit(AuthProfile next) {
+    state = next;
+    persistQuietly(() => ref.read(profileStoreProvider).saveProfile(next));
+  }
+
   void setPhone(String input) =>
-      state = state.copyWith(phone: cleanPhoneDigits(input));
+      _commit(state.copyWith(phone: cleanPhoneDigits(input)));
 
   void setChannel(OtpChannel channel) =>
-      state = state.copyWith(channel: channel);
+      _commit(state.copyWith(channel: channel));
 
   /// OTP accepted.
-  void markLoggedIn() => state = state.copyWith(isLoggedIn: true);
+  void markLoggedIn() => _commit(state.copyWith(isLoggedIn: true));
 
   /// "Skip for now": keep going without an account.
-  void continueAsGuest() => state = state.copyWith(isLoggedIn: false);
+  void continueAsGuest() => _commit(state.copyWith(isLoggedIn: false));
 
   void setAvatar(ProfileAvatar avatar) =>
-      state = state.copyWith(avatar: avatar);
+      _commit(state.copyWith(avatar: avatar));
 
-  void clearAvatar() => state = state.copyWith(clearAvatar: true);
+  void clearAvatar() => _commit(state.copyWith(clearAvatar: true));
 
   /// Log out: forget the phone number, the channel, the logged-in flag and the
-  /// profile picture.
+  /// profile picture, in memory and on disk.
   /// Dependent state (e.g. open emergency chats) watches this provider and
   /// resets itself, so nothing sensitive outlives the session.
-  void logOut() => state = const AuthProfile();
+  void logOut() {
+    state = const AuthProfile();
+    persistQuietly(() => ref.read(profileStoreProvider).clearProfile());
+  }
 }
 
 final authProfileProvider = NotifierProvider<AuthProfileNotifier, AuthProfile>(
